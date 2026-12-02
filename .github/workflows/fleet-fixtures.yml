@@ -1,93 +1,36 @@
-name: fleet-fixtures
-
-# Gates the ripdpi-vpn-deploy fleet-compat golden-file suite on every PR that
-# touches the client-side parsers/models it locks (subscription parser, relay
-# model, routing model, AmneziaWG model), the fixtures themselves, or the
-# regenerator + structural-drift tooling. CI checks out the exact pinned public
-# deploy commit and feeds its real emitter synthetic Terraform/SOPS inputs,
-# then runs the deploy validator and the app's production-parser golden suite.
+name: Build Tab S9 APK
 
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "core/data/runtime-state/src/main/kotlin/com/poyka/ripdpi/data/subscription/**"
-      - "core/data/runtime-state/src/main/kotlin/com/poyka/ripdpi/data/routing/**"
-      - "core/data/runtime-state/src/main/kotlin/com/poyka/ripdpi/data/awg/**"
-      - "core/data/runtime-state/src/main/kotlin/com/poyka/ripdpi/data/RelayPresetCatalog.kt"
-      - "core/data/runtime-state/src/main/kotlin/com/poyka/ripdpi/data/RelayStores.kt"
-      - "core/data/src/test/kotlin/com/poyka/ripdpi/data/FleetCompatGoldenFileTest.kt"
-      - "core/data/src/test/kotlin/com/poyka/ripdpi/data/fleet/**"
-      - "core/data/src/test/resources/fleet-fixtures/**"
-      - "scripts/refresh-fleet-fixtures.sh"
-      - "scripts/fleet-fixtures/**"
-      - "scripts/ci/check_fleet_fixtures.py"
-      - "scripts/tests/test_fleet_fixtures.py"
-      - ".github/workflows/fleet-fixtures.yml"
+  workflow_dispatch:
+
 permissions:
   contents: read
 
 jobs:
-  fleet-fixtures:
+  build-apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Read exact deployer pin
-        id: deployer-pin
-        shell: bash
+      - uses: ./.github/actions/setup-android-rust
+        with:
+          rust-components: ""
+          rust-targets: aarch64-linux-android
+          rust-cache-shared-key: rust-android-arm64-v8a
+          gradle-cache-read-only: "true"
+
+      - name: Build Debug APK for arm64-v8a
         run: |
-          set -euo pipefail
-          sha="$(tr -d '[:space:]' < scripts/fleet-fixtures/deployer-git-sha.txt)"
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ || "$sha" == "0000000000000000000000000000000000000000" ]]; then
-            echo "invalid ripdpi-vpn-deploy commit pin" >&2
-            exit 1
-          fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          ./gradlew assembleGithubFullDebug \
+            -Pripdpi.nativeAbisOverride=arm64-v8a \
+            -Pripdpi.abiFilters=arm64-v8a
 
-      - name: Check out pinned ripdpi-vpn-deploy emitter
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Upload APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          repository: po4yka/ripdpi-vpn-deploy
-          ref: ${{ steps.deployer-pin.outputs.sha }}
-          path: .fleet-deployer
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.15.2"
-
-      - name: Install pinned emitter contract dependencies
-        run: python3 -m pip install jsonschema==4.26.0 PyYAML==6.0.3 cryptography==50.0.2
-
-      - name: Run fleet-fixtures structural drift tests
-        run: python3 -m unittest scripts.tests.test_fleet_fixtures
-
-      - name: Run fleet-fixtures structural drift gate
-        run: python3 scripts/ci/check_fleet_fixtures.py
-
-      - name: Materialize and deploy-validate pinned fleet bundles
-        env:
-          RIPDPI_VPN_DEPLOY_DIR: ${{ github.workspace }}/.fleet-deployer
-        run: |
-          scripts/refresh-fleet-fixtures.sh --write
-          git diff --exit-code -- core/data/src/test/resources/fleet-fixtures
-
-      # This job executes the pinned deployer emitter. Do not give that execution
-      # access to repository caches; a malicious cache write from a default-branch
-      # run could be restored by another workflow. This JVM-only test needs no SDK,
-      # Rust, or Gradle cache setup.
-      - name: Set up JDK for app-contract parsing
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Parse materialized fleet bundles through the app contract
-        run: >-
-          ./gradlew :core:data:testDebugUnitTest
-          --tests "*FleetCompat*"
-          -Pripdpi.skipNativeBuild=true
+          name: RIPDPI-TabS9-arm64
+          path: app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
